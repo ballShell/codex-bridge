@@ -8,11 +8,14 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   accessSync,
+  closeSync,
   constants as fsConstants,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -578,6 +581,30 @@ export function createMonitorStore(env = process.env) {
     return out;
   }
 
+  function readRolloutHeadAndTail(filePath, fileSize) {
+    const MAX_FULL_READ = 4 * 1024 * 1024;
+    if (fileSize <= MAX_FULL_READ) {
+      return readFileSync(filePath, 'utf8');
+    }
+    const HEAD_BYTES = 64 * 1024;
+    const TAIL_BYTES = 4 * 1024 * 1024;
+    let fd = null;
+    try {
+      fd = openSync(filePath, 'r');
+      const headBuf = Buffer.allocUnsafe(HEAD_BYTES);
+      const headRead = readSync(fd, headBuf, 0, HEAD_BYTES, 0);
+      const tailOffset = Math.max(headRead, fileSize - TAIL_BYTES);
+      const tailLen = Math.max(0, fileSize - tailOffset);
+      const tailBuf = Buffer.allocUnsafe(tailLen);
+      const tailRead = tailLen > 0 ? readSync(fd, tailBuf, 0, tailLen, tailOffset) : 0;
+      return `${headBuf.toString('utf8', 0, headRead)}\n${tailBuf.toString('utf8', 0, tailRead)}`;
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd); } catch { /* ignore */ }
+      }
+    }
+  }
+
   function parseRolloutMetadata(fileInfo) {
     const cached = rolloutCache.get(fileInfo.path);
     if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) {
@@ -589,7 +616,7 @@ export function createMonitorStore(env = process.env) {
     let effort = null;
     let usage = null;
     try {
-      const text = readFileSync(fileInfo.path, 'utf8');
+      const text = readRolloutHeadAndTail(fileInfo.path, fileInfo.size || 0);
       for (const line of text.split('\n')) {
         if (!line) continue;
         if (
@@ -628,17 +655,25 @@ export function createMonitorStore(env = process.env) {
   }
 
   function hydrateWorkersFromRollouts(workers, codexHomeDir) {
-    const needsHydration = workers.some(
-      (w) => w.session_id && (!w.model || !w.reasoning_effort || w.usage === null)
+    const neededSessionIds = new Set(
+      workers
+        .filter((w) => w.session_id && (!w.model || !w.reasoning_effort || w.usage === null))
+        .map((w) => w.session_id)
     );
-    if (!needsHydration) return;
+    if (neededSessionIds.size === 0) return;
 
     const sessionsDir = join(codexHomeDir, 'sessions');
     if (!existsSync(sessionsDir)) return;
 
-    const files = collectRolloutFiles(sessionsDir)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-      .slice(0, MAX_CLI_SESSION_FILES);
+    const allFiles = collectRolloutFiles(sessionsDir).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const matchedFiles = allFiles.filter((f) => {
+      const name = basename(f.path);
+      for (const sid of neededSessionIds) {
+        if (name.includes(sid)) return true;
+      }
+      return false;
+    });
+    const files = (matchedFiles.length > 0 ? matchedFiles : allFiles).slice(0, MAX_CLI_SESSION_FILES);
 
     const metaBySession = new Map();
     for (const fileInfo of files) {

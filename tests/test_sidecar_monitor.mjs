@@ -954,3 +954,70 @@ test('Codex discovery finds macOS GUI user-space bins with a minimal PATH', asyn
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('monitor hydrates metadata from head and tail of >4MB rollout files filtered by session_id', async () => {
+  const { createMonitorStore } = await import('../sidecars/codex_monitor/monitor_store.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'codex-large-rollout-'));
+  try {
+    const appDataDir = join(root, 'appData');
+    const codexHome = join(root, 'codexHome');
+    const pluginDataDir = join(appDataDir, 'plugin_data', 'codex-bridge');
+    const tasksDir = join(pluginDataDir, 'tasks');
+    const sessionsDir = join(codexHome, 'sessions', '2026', '12', '04');
+    mkdirSync(tasksDir, { recursive: true });
+    mkdirSync(sessionsDir, { recursive: true });
+
+    const convId = '11111111-1111-1111-1111-111111111111';
+    const sid = '019c0000-0000-7000-8000-000000000001';
+    writeFileSync(
+      join(tasksDir, 'task_large11112222.json'),
+      JSON.stringify({
+        task_id: 'task_large11112222',
+        conversation_id: convId,
+        tool: 'codex_run',
+        mode: 'exec',
+        status: 'completed',
+        activity: 'completed',
+        session_id: sid,
+        started_at: 1000,
+        finished_at: 1005,
+        elapsed_ms: 5000,
+        usage: null,
+      }),
+      'utf8'
+    );
+
+    // Build a >4MB rollout file: session_meta at head, 4.5MB filler in middle, turn_context + token_count at tail
+    const headLine = `${JSON.stringify({ type: 'session_meta', payload: { id: sid } })}\n`;
+    const fillerLine = `${JSON.stringify({ type: 'event_msg', payload: { type: 'agent_message', text: 'x'.repeat(1000) } })}\n`;
+    const filler = fillerLine.repeat(4600);
+    const tailLines = [
+      JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6-astra', effort: 'high' } }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'token_count',
+          info: { total_token_usage: { input_tokens: 1200, cached_input_tokens: 200, output_tokens: 300, total_tokens: 1500 } },
+        },
+      }),
+    ].join('\n') + '\n';
+    writeFileSync(join(sessionsDir, `rollout-2026-12-04-${sid}.jsonl`), headLine + filler + tailLines, 'utf8');
+
+    const store = createMonitorStore({
+      ANTIGRAVITY_EXECUTABLE_DATA_DIR: appDataDir,
+      CODEX_BRIDGE_DATA_DIR: pluginDataDir,
+      CODEX_HOME: codexHome,
+      CODEX_MONITOR_CONVERSATION_ID: convId,
+      CODEX_BIN: '',
+      PATH: '',
+    });
+    const snap = await store.getSnapshot({ conversationId: convId, scope: 'conversation' });
+    const worker = snap.workers.find((w) => w.task_id === 'task_large11112222');
+    assert.ok(worker);
+    assert.equal(worker.model, 'gpt-6-astra');
+    assert.equal(worker.reasoning_effort, 'high');
+    assert.equal(worker.usage?.total_tokens, 1500);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
