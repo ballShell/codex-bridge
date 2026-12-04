@@ -954,3 +954,30 @@ test('Codex discovery finds macOS GUI user-space bins with a minimal PATH', asyn
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Windows Codex discovery prefers CODEX_CLI_PATH from config.toml over PATH', async () => {
+  const { resolveCodexCommand } = await import('../sidecars/codex_monitor/monitor_store.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'codex-cli-path-'));
+  try {
+    const codexHome = join(root, 'codex-home');
+    const pathDir = join(root, 'path-dir');
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(pathDir, { recursive: true });
+
+    const desktopExe = join(root, 'desktop', 'codex.exe');
+    mkdirSync(dirname(desktopExe), { recursive: true });
+    writeFileSync(desktopExe, '', 'utf8');
+    writeFileSync(join(pathDir, 'codex.exe'), '', 'utf8');
+    writeFileSync(
+      join(codexHome, 'config.toml'),
+      `CODEX_CLI_PATH = "${desktopExe.replace(/\\/g, '\\\\')}"\n`,
+      'utf8'
+    );
+    assert.deepEqual(
+      resolveCodexCommand({ CODEX_HOME: codexHome, PATH: pathDir }, 'win32'),
+      [desktopExe]
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

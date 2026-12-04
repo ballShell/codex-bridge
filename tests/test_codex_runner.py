@@ -1428,5 +1428,44 @@ class TestCodexTaskManager(unittest.TestCase):
             self.assertNotIn("-m", captured_fb)
 
 
+class TestWindowsCompatibilityHelpers(unittest.TestCase):
+    def test_windows_subprocess_kwargs_sets_devnull_and_creationflags(self) -> None:
+        with mock.patch.object(codex_runner, "_is_windows", return_value=True), mock.patch.object(
+            codex_runner.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True
+        ):
+            kwargs = codex_runner._windows_subprocess_kwargs()
+            self.assertEqual(kwargs["stdin"], codex_runner.subprocess.DEVNULL)
+            self.assertEqual(kwargs["creationflags"], 0x08000000)
+
+        with mock.patch.object(codex_runner, "_is_windows", return_value=False):
+            kwargs = codex_runner._windows_subprocess_kwargs()
+            self.assertEqual(kwargs, {"stdin": codex_runner.subprocess.DEVNULL})
+
+    def test_read_codex_cli_path_from_config_prefers_configured_cli_on_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex_home = root / "codex_home"
+            codex_home.mkdir()
+            cli_exe = root / "desktop" / "codex.exe"
+            cli_exe.parent.mkdir()
+            cli_exe.write_text("", encoding="utf-8")
+
+            # Double-quoted TOML path with escaped backslashes
+            escaped = str(cli_exe).replace("\\", "\\\\")
+            (codex_home / "config.toml").write_text(
+                f'CODEX_CLI_PATH = "{escaped}"\n',
+                encoding="utf-8",
+            )
+            resolved = codex_runner._read_codex_cli_path_from_config({"CODEX_HOME": str(codex_home)})
+            self.assertEqual(resolved, cli_exe)
+
+            with mock.patch.object(codex_runner, "_is_windows", return_value=True):
+                candidates = codex_runner._candidate_paths(
+                    {"CODEX_HOME": str(codex_home), "PATH": str(root / "other")}
+                )
+                self.assertGreaterEqual(len(candidates), 1)
+                self.assertEqual(candidates[0], cli_exe)
+
+
 if __name__ == "__main__":
     unittest.main()

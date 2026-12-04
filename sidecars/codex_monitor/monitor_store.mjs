@@ -290,6 +290,22 @@ function parseWindowsNpmShim(shimPath, env) {
   return candidateExists(jsPath, true) ? [node, jsPath] : null;
 }
 
+function readCodexCliPathFromConfig(env = process.env) {
+  const codexHomeDir = (env.CODEX_HOME || '').trim() || join(env.USERPROFILE || env.HOME || homedir(), '.codex');
+  const cfgPath = join(codexHomeDir, 'config.toml');
+  if (!existsSync(cfgPath)) return null;
+  try {
+    const content = readFileSync(cfgPath, 'utf8');
+    const match = content.match(/^\s*CODEX_CLI_PATH\s*=\s*(['"])(.+?)\1/m);
+    if (!match) return null;
+    let rawPath = match[2].trim();
+    if (match[1] === '"') rawPath = rawPath.replace(/\\\\/g, '\\');
+    return rawPath || null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveCodexCommand(env = process.env, platformName = process.platform) {
   const windows = platformName === 'win32';
   const override = (env.CODEX_BIN || '').trim();
@@ -303,6 +319,10 @@ export function resolveCodexCommand(env = process.env, platformName = process.pl
       if (windows && !/\.(exe|cmd|bat)$/i.test(override)) for (const ext of ['.exe', '.cmd', '.bat']) candidates.push(join(dir, override + ext));
     }
   } else {
+    if (windows) {
+      const configuredCli = readCodexCliPathFromConfig(env);
+      if (configuredCli) candidates.push(configuredCli);
+    }
     for (const dir of pathDirs) {
       candidates.push(join(dir, windows ? 'codex.exe' : 'codex'));
       if (windows) for (const ext of ['.cmd', '.bat']) candidates.push(join(dir, `codex${ext}`));

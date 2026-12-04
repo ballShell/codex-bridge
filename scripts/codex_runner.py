@@ -60,10 +60,46 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
+def _windows_subprocess_kwargs() -> dict[str, Any]:
+    """Prevent child processes from inheriting the MCP stdio pipe or spawning consoles on Windows."""
+    kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL}
+    if _is_windows():
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return kwargs
+
+
+def _read_codex_cli_path_from_config(env: dict[str, str] | os._Environ[str] | None = None) -> Path | None:
+    """Read CODEX_CLI_PATH from $CODEX_HOME/config.toml when present (e.g., Codex Desktop App on Windows)."""
+    env = env or os.environ
+    codex_home = env.get("CODEX_HOME", "").strip()
+    home = env.get("USERPROFILE") or env.get("HOME") or str(Path.home())
+    config_path = (Path(codex_home).expanduser() if codex_home else Path(home).expanduser() / ".codex") / "config.toml"
+    if not config_path.is_file():
+        return None
+    try:
+        text = config_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    match = re.search(r"""(?m)^\s*CODEX_CLI_PATH\s*=\s*(['"])(.+?)\1""", text)
+    if not match:
+        return None
+    raw_path = match.group(2).strip()
+    if match.group(1) == '"':
+        raw_path = raw_path.replace("\\\\", "\\")
+    if not raw_path:
+        return None
+    candidate = Path(raw_path)
+    return candidate if candidate.is_file() else None
+
+
 def _candidate_paths(env: dict[str, str] | os._Environ[str] | None = None) -> list[Path]:
     env = env or os.environ
     path_sep = ";" if _is_windows() else os.pathsep
     candidates: list[Path] = []
+    if _is_windows():
+        configured_cli = _read_codex_cli_path_from_config(env)
+        if configured_cli is not None:
+            candidates.append(configured_cli)
     for directory in (env.get("PATH", "").split(path_sep)):
         if directory:
             candidates.append(Path(directory) / ("codex" if not _is_windows() else "codex.exe"))
@@ -298,6 +334,7 @@ def check_auth_state(codex_bin: str | None) -> dict[str, Any]:
                 text=True,
                 timeout=PREFLIGHT_TIMEOUT_SECONDS,
                 check=False,
+                **_windows_subprocess_kwargs(),
             )
             combined = "\n".join(
                 part.strip() for part in (proc.stdout, proc.stderr) if part and part.strip()
@@ -342,6 +379,7 @@ def inspect_git_repo(cwd: Path) -> dict[str, Any]:
             text=True,
             timeout=PREFLIGHT_TIMEOUT_SECONDS,
             check=False,
+            **_windows_subprocess_kwargs(),
         )
     except (subprocess.TimeoutExpired, OSError):
         return {"is_git_repo": False, "branch": None, "dirty": False, "dirty_count": 0}
@@ -357,6 +395,7 @@ def inspect_git_repo(cwd: Path) -> dict[str, Any]:
             text=True,
             timeout=PREFLIGHT_TIMEOUT_SECONDS,
             check=False,
+            **_windows_subprocess_kwargs(),
         )
         if branch_proc.returncode == 0:
             branch = branch_proc.stdout.strip() or None
@@ -371,6 +410,7 @@ def inspect_git_repo(cwd: Path) -> dict[str, Any]:
             text=True,
             timeout=PREFLIGHT_TIMEOUT_SECONDS,
             check=False,
+            **_windows_subprocess_kwargs(),
         )
         if status_proc.returncode == 0:
             dirty_count = sum(1 for line in status_proc.stdout.splitlines() if line.strip())
@@ -401,6 +441,7 @@ def check_status(cwd: str | None = None, data_dir: str | Path | None = None) -> 
                 text=True,
                 timeout=PREFLIGHT_TIMEOUT_SECONDS,
                 check=False,
+                **_windows_subprocess_kwargs(),
             )
             if ver_proc.returncode == 0:
                 first_line = ver_proc.stdout.strip().splitlines()
@@ -612,6 +653,7 @@ def _git_output(cwd: Path, args: list[str]) -> str:
             errors="replace",
             timeout=PREFLIGHT_TIMEOUT_SECONDS,
             check=False,
+            **_windows_subprocess_kwargs(),
         )
     except (subprocess.TimeoutExpired, OSError):
         return ""
@@ -642,6 +684,7 @@ def _capture_git_porcelain(cwd: Path) -> dict[str, str]:
             capture_output=True,
             timeout=PREFLIGHT_TIMEOUT_SECONDS,
             check=False,
+            **_windows_subprocess_kwargs(),
         )
     except (subprocess.TimeoutExpired, OSError):
         return {}
@@ -1043,7 +1086,7 @@ def _terminate_process_group(proc: subprocess.Popen, *, grace_seconds: float) ->
             result = subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                 capture_output=True, timeout=max(1.0, grace_seconds + 1.0), check=False,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                **_windows_subprocess_kwargs(),
             )
             if result.returncode == 0:
                 try:
